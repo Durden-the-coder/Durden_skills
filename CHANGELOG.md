@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-19 — 升级 `nsfc-mianshang-review` 与 `nsfc-review-ranking` 至 `v1.0.0`（P0 + P1 重构）
+
+- **`nsfc-mianshang-review v1.0.0`**：瘦身 `SKILL.md`、补齐函评专家侧 AI 保密红线、引入 `review_record.json` 与确定性算分/渲染/文献撤稿核验脚本、修复全部提取/QC/批处理 P0/P1 Bug、升级多后端图文混合抽取并新增 `run_workflow` 并行编排。
+- **`nsfc-review-ranking v1.0.0`**：改为 JSON 优先摄入并输出双轨 `ranking_digest.json`、废除漂移单轨 rubric、采用 `Q1–Q4` 输入质量标签、增加批次通胀与严苛度漂移诊断、修复 BOM/精简缓存误杀/资助意见极性反转/分数解析盲区等 P0/P1 Bug。
+- 新增纯标准库回归测试套件 `skills/nsfc-mianshang-review/tests/` 与 `skills/nsfc-review-ranking/tests/`。
+
 ## 2026-08-12 — 新增数据下载与基金数据 Skill
 
 ### `index-value-download`

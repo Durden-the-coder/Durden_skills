@@ -1,25 +1,36 @@
 #!/usr/bin/env python
-"""Batch prepare NSFC proposal TXT artifacts and QC reports.
+"""Batch prepare NSFC proposal artifacts and deterministic QC reports (v1.0.0).
 
-This script only performs deterministic preparation:
-- discover proposal PDFs/TXTs;
-- run extract_nsfc_text.py for each input;
-- QC generated text, section index, and review skeleton provenance headers;
-- write batch manifest, QC report, review queue, and one review task card per ready proposal.
-
-It does not perform scientific review and does not read PDFs after extraction.
+Improvements over v0.5.7:
+- UTF-8 safe subprocess execution (PYTHONUTF8=1) and safe console printing.
+- Deterministic 6-char SHA-1 suffix when proposal stems collide (same stem or 80-char truncation).
+- Preserves existing review_status.tsv progress/notes on re-run (unless --reset-status).
+- Blocks LOW_TEXT_POSSIBLE_OCR_NEEDED, PDF_EXTRACTION_ALL_PAGES_FAILED, CRYPTOGRAPHY_DEPENDENCY_MISSING.
+- Emits structured _batch/manifest.json for automated parallel workflows (run_workflow).
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from extract_nsfc_text import is_blocked_workdir, safe_print  # noqa: E402
+
+
+WORKFLOW_VERSION = "1.0.0"
 
 REQUIRED_SECTIONS = (
     "title",
@@ -29,46 +40,75 @@ REQUIRED_SECTIONS = (
     "research_basis",
 )
 
-REVIEW_STAGE_FILES = (
-    "01_scientific_critique.txt",
-    "02_literature_checks.txt",
-    "03_reviewer2_stress_test.txt",
-    "04_peer_review_draft.txt",
-    "05_final_review.txt",
-    "06_submitted_review_comment.txt",
+BLOCKING_REPORT_MARKERS = (
+    "ENCRYPTED_PDF",
+    "DEPENDENCY_MISSING",
+    "CRYPTOGRAPHY_DEPENDENCY_MISSING",
+    "UNSUPPORTED_INPUT_FORMAT",
+    "PDF_OPEN_ERROR",
+    "LOW_TEXT_POSSIBLE_OCR_NEEDED",
+    "PDF_EXTRACTION_ALL_PAGES_FAILED",
 )
 
 SECTION_LOCATION_RE = re.compile(r"^([a-z_]+): page\s+(\d+), char\s+(\d+)", re.MULTILINE)
 
 
 def safe_stem(name: str) -> str:
-    import re
-
     stem = Path(name).stem.strip()
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem)
     stem = re.sub(r"\s+", "_", stem)
     return stem[:80] or "proposal"
 
 
+def allocate_workdirs(proposals: list[Path], work_root: Path) -> dict[Path, Path]:
+    base_counts: dict[str, int] = {}
+    for proposal in proposals:
+        key = safe_stem(proposal.name).lower()
+        base_counts[key] = base_counts.get(key, 0) + 1
+
+    mapping: dict[Path, Path] = {}
+    used_names: set[str] = set()
+    for proposal in proposals:
+        stem = safe_stem(proposal.name)
+        if base_counts[stem.lower()] > 1:
+            digest = hashlib.sha1(str(proposal).encode("utf-8")).hexdigest()[:6]
+            folder = f"nsfc-review-{stem}-{digest}"
+        else:
+            folder = f"nsfc-review-{stem}"
+        while folder.lower() in used_names:
+            digest = hashlib.sha1(f"{proposal}:{len(used_names)}".encode("utf-8")).hexdigest()[:6]
+            folder = f"nsfc-review-{stem}-{digest}"
+        used_names.add(folder.lower())
+        mapping[proposal] = work_root / folder
+    return mapping
+
+
 def load_passwords(path: Path | None) -> dict[str, str]:
     if path is None:
         return {}
+    if not path.exists():
+        raise FileNotFoundError(f"Password TSV not found: {path}")
     passwords: dict[str, str] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         for row in reader:
             key = (row.get("file") or row.get("filename") or row.get("proposal") or "").strip()
-            password = (row.get("password") or "").strip()
+            # Preserve intentional leading/trailing spaces inside passwords; strip only CR/LF.
+            raw_pw = row.get("password") or ""
+            password = raw_pw.rstrip("\r\n")
             if key:
                 passwords[key] = password
     return passwords
 
 
 def discover_inputs(proposal_dir: Path) -> list[Path]:
-    files: list[Path] = []
-    for suffix in ("*.pdf", "*.PDF", "*.txt", "*.TXT"):
-        files.extend(proposal_dir.glob(suffix))
-    return sorted({p.resolve() for p in files}, key=lambda p: p.name.lower())
+    allowed = {".pdf", ".txt", ".text"}
+    files = [
+        p.resolve()
+        for p in proposal_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in allowed
+    ]
+    return sorted(files, key=lambda p: p.name.lower())
 
 
 def run_extract(
@@ -76,6 +116,7 @@ def run_extract(
     proposal: Path,
     workdir: Path,
     password: str | None,
+    text_only: bool = False,
 ) -> tuple[int, str]:
     cmd = [
         sys.executable,
@@ -88,36 +129,64 @@ def run_extract(
     ]
     if password:
         cmd.extend(["--password", password])
-    proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if text_only:
+        cmd.append("--text-only")
+
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        cmd,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )
     return proc.returncode, proc.stdout
 
 
 def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    return path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}
 
 
 def parse_section_locations(index: str) -> dict[str, tuple[int, int]]:
-    locations: dict[str, tuple[int, int]] = {}
-    for match in SECTION_LOCATION_RE.finditer(index):
-        locations[match.group(1)] = (int(match.group(2)), int(match.group(3)))
-    return locations
+    return {m.group(1): (int(m.group(2)), int(m.group(3))) for m in SECTION_LOCATION_RE.finditer(index)}
 
 
-def qc_workdir(workdir: Path) -> tuple[str, list[str], dict[str, str]]:
-    details: dict[str, str] = {}
+def qc_workdir(workdir: Path) -> tuple[str, list[str], dict[str, Any]]:
+    details: dict[str, Any] = {}
     issues: list[str] = []
 
     full_text = workdir / "extracted" / "00_full_text.txt"
     section_index = workdir / "extracted" / "01_section_index.txt"
     report = workdir / "extracted" / "extraction_report.txt"
+    meta_path = workdir / "extracted" / "extraction_meta.json"
     review_dir = workdir / "review"
+
+    meta = read_json(meta_path)
+    details["outline_era"] = meta.get("outline_era", "unknown")
+    details["estimated_body_pages"] = meta.get("estimated_body_pages")
+    details["body_pages_over_30"] = meta.get("body_pages_over_30")
+    details["figures_exported_count"] = meta.get("figures_exported_count", 0)
+    details["backend"] = meta.get("backend", "")
 
     if not full_text.exists():
         issues.append("missing 00_full_text.txt")
     else:
         text = read_text(full_text)
         non_ws = sum(1 for ch in text if not ch.isspace())
-        details["non_whitespace_chars"] = str(non_ws)
+        details["non_whitespace_chars"] = non_ws
         if non_ws < 1500:
             issues.append(f"low text volume: {non_ws} non-whitespace chars")
 
@@ -125,48 +194,31 @@ def qc_workdir(workdir: Path) -> tuple[str, list[str], dict[str, str]]:
         issues.append("missing 01_section_index.txt")
     else:
         index = read_text(section_index)
-        missing = []
-        for section in REQUIRED_SECTIONS:
-            if f"{section}: not found" in index or f"{section}:" not in index:
-                missing.append(section)
+        missing = [s for s in REQUIRED_SECTIONS if f"{s}: not found" in index or f"{s}:" not in index]
         details["missing_sections"] = ",".join(missing) if missing else "none"
         if missing:
             issues.append("missing section index entries: " + ",".join(missing))
         positions = parse_section_locations(index)
-        expected_order = [section for section in REQUIRED_SECTIONS if section in positions]
-        if expected_order != sorted(expected_order, key=lambda section: positions[section]):
+        expected_order = [s for s in REQUIRED_SECTIONS if s in positions]
+        if expected_order != sorted(expected_order, key=lambda s: positions[s]):
             issues.append("section index locations are inconsistent")
-        if {"chinese_abstract", "project_rationale"} <= set(positions) and positions["chinese_abstract"] > positions["project_rationale"]:
-            issues.append("chinese abstract appears after project rationale in section index")
 
     if not report.exists():
         issues.append("missing extraction_report.txt")
     else:
         report_text = read_text(report)
-        for marker in ("ENCRYPTED_PDF", "DEPENDENCY_MISSING", "UNSUPPORTED_INPUT_FORMAT", "PDF_OPEN_ERROR"):
-            if marker in report_text:
+        meta_status = str(meta.get("status", ""))
+        for marker in BLOCKING_REPORT_MARKERS:
+            if meta_status == marker or f"\n{marker}\n" in report_text:
                 issues.append(f"extraction report contains {marker}")
 
     if not review_dir.exists():
         issues.append("missing review directory")
     else:
-        for name in REVIEW_STAGE_FILES:
-            stage_path = review_dir / name
-            if not stage_path.exists():
-                issues.append(f"missing review skeleton: {name}")
-                continue
-            head = read_text(stage_path)[:800]
-            if "NSFC_REVIEW_STAGE_PROVENANCE" not in head:
-                issues.append(f"missing stage provenance header: {name}")
-            else:
-                if "attempted_skill_call:" not in head:
-                    issues.append(f"missing attempted skill call record: {name}")
-                if "skill_call_result:" not in head:
-                    issues.append(f"missing skill call result record: {name}")
-                if "status: completed_with_protocol_violation" in head:
-                    issues.append(f"protocol violation recorded: {name}")
-                if "status: completed" in head and "attempted_skill_call: no" in head:
-                    issues.append(f"completed stage has unattempted supporting skill call: {name}")
+        if not (review_dir / "nsfc_review_cache.txt").exists():
+            issues.append("missing review/nsfc_review_cache.txt")
+        if not (review_dir / "review_record.template.json").exists():
+            issues.append("missing review/review_record.template.json")
 
     status = "READY_FOR_REVIEW" if not issues else "NEEDS_ATTENTION"
     return status, issues, details
@@ -180,103 +232,92 @@ def write_tsv(path: Path, rows: list[dict[str, str]], fieldnames: list[str]) -> 
         writer.writerows(rows)
 
 
+def load_existing_status(path: Path) -> dict[str, dict[str, str]]:
+    if not path.exists():
+        return {}
+    existing: dict[str, dict[str, str]] = {}
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        for row in reader:
+            proposal_key = (row.get("proposal") or "").strip()
+            if proposal_key:
+                existing[proposal_key] = {
+                    "review_status": (row.get("review_status") or "NOT_STARTED").strip(),
+                    "notes": row.get("notes") or "",
+                }
+    return existing
+
+
 def write_review_task_card(
     task_path: Path,
     index: str,
     proposal: Path,
     workdir: Path,
+    score_script: Path,
+    render_script: Path,
     qc_script: Path,
 ) -> None:
     task_path.parent.mkdir(parents=True, exist_ok=True)
-    text = f"""# NSFC Review Task {index}
+    text = f"""# NSFC Review Task {index} (v{WORKFLOW_VERSION})
 
-IMPORTANT: Open a new agent window/session for this task. Review only this one proposal. Do not process any other proposal in the same session.
+IMPORTANT: Review only this one proposal in an isolated session/subagent context.
 
 ## Suggested Prompt
 
-使用 `nsfc-mianshang-review`，只审阅下面这一个项目。不要处理其他项目。
-
+使用 `nsfc-mianshang-review`，只审阅下面这一个项目，不要处理其他项目。
 读取并执行本任务卡中的路径和要求：
 
 `{task_path}`
 
 ## Proposal
-
 `{proposal}`
 
 ## Review Directory
-
 `{workdir}`
 
 ## Inputs To Use
-
-Use TXT/review artifacts only:
-
 - `{workdir / "extracted" / "00_full_text.txt"}`
 - `{workdir / "extracted" / "01_section_index.txt"}`
-- `{workdir / "extracted" / "extraction_report.txt"}`
-- `{workdir / "review" / "nsfc_review_cache.txt"}`
+- `{workdir / "extracted" / "extraction_meta.json"}`
+- `{workdir / "extracted" / "figure_manifest.json"}` (inspect exported `extracted/figures/page_*.png` if present)
+- `{workdir / "review" / "review_record.template.json"}`
 
-Do not read the PDF during review. The PDF was only for extraction.
+Do not re-read the raw PDF during review.
 
 ## Required Work
-
-1. Identify the latest workflow state from files in the review directory.
-2. Complete or update `review/nsfc_review_cache.txt` if needed.
-3. Generate or complete these files in order:
-   - `review/01_scientific_critique.txt`
-   - `review/02_literature_checks.txt`
-   - `review/03_reviewer2_stress_test.txt`
-   - `review/04_peer_review_draft.txt`
-   - `review/05_final_review.txt`
-   - `review/06_submitted_review_comment.txt`
-4. Before writing each stage file, explicitly call the corresponding supporting skill when available.
-5. If a supporting skill cannot be explicitly called, record accurate provenance in that stage file.
-6. Scoring must use exact dimensions and weights from `scoring-rubric.txt`, including `Total weighted score: x/100`.
-7. `05_final_review.txt` and `06_submitted_review_comment.txt` must include `KILL-MODE DECISION`.
-8. After finishing, run review completion QC:
-
-```powershell
-python "{qc_script}" --workdir "{workdir}"
-```
-
-9. Stop after this project. Do not continue to the next task.
-
-## Completion Standard
-
-- Stage files `01` through `06` are substantive and marked completed.
-- Final review is polished Chinese.
-- Submitted review comment is suitable for the NSFC review form.
-- QC passes, or QC issues are clearly reported.
+1. Run S1 (fact packet + optional visual audit) and S2 isolated blind reviews (2A critique, 2B dual-track literature check, 2C multi-perspective red team).
+2. Synthesize S3 into `{workdir / "review" / "review_record.json"}` using exact rubric dimensions and machine `cap_triggers`.
+3. Validate & score deterministically:
+   `"{sys.executable}" "{score_script}" --workdir "{workdir}" --write`
+4. Render Chinese `05_final_review.txt` & clean ISIS-ready `06_submitted_review_comment.txt`:
+   `"{sys.executable}" "{render_script}" --workdir "{workdir}"`
+5. Run completion QC (must exit 0):
+   `"{sys.executable}" "{qc_script}" --workdir "{workdir}"`
+6. Update `_batch/review_status.tsv` row for this proposal if tracking manually, then stop.
 """
-    suggested_prompt = (
-        "## Suggested Prompt\n\n"
-        "使用 `nsfc-mianshang-review`，只审阅下面这一个项目。不要处理其他项目。\n"
-        "读取并执行本任务卡中的路径和要求：\n\n"
-        f"`{task_path}`\n\n"
-    )
-    text = text[: text.index("## Suggested Prompt")] + suggested_prompt + text[text.index("## Proposal") :]
-    task_path.write_text(text, encoding="utf-8")
+    task_path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def review_prompt_text(position: int, total: int, task_file: str) -> str:
     return (
         f"【NSFC审阅任务 {position}/{total}】\n"
-        "请新建一个 agent 窗口/session，然后复制粘贴以下内容执行：\n\n"
+        "推荐直接使用 workflows/nsfc_review_workflow.py 自动并发执行；若需手动开窗，请新建一个窗口执行：\n"
         "使用 `nsfc-mianshang-review`，只审阅这一个项目，不要处理其他项目。\n"
         f"读取并执行：{task_file}\n"
-        "完成后停止，不要继续下一个任务。"
+        "完成后停止。"
     )
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Batch extract NSFC proposal PDFs/TXTs and run deterministic QC.")
+    parser = argparse.ArgumentParser(description="Batch extract NSFC proposals and run deterministic QC (v1.0.0).")
     parser.add_argument("--proposal-dir", required=True, help="Folder containing proposal PDFs/TXTs.")
-    parser.add_argument("--work-root", default=None, help="Root folder for nsfc-review-* outputs. Defaults to proposal-dir parent.")
-    parser.add_argument("--batch-dir", default=None, help="Batch metadata directory. Defaults to work-root/_batch.")
-    parser.add_argument("--password", default=None, help="Optional shared PDF password for all encrypted PDFs.")
+    parser.add_argument("--work-root", default=None, help="Root folder for nsfc-review-* outputs.")
+    parser.add_argument("--batch-dir", default=None, help="Batch metadata directory (defaults to work-root/_batch).")
+    parser.add_argument("--password", default=None, help="Optional shared PDF password.")
     parser.add_argument("--password-file", default=None, help="Optional UTF-8 TSV with columns file,password.")
     parser.add_argument("--limit", type=int, default=None, help="Optional max number of files to process.")
+    parser.add_argument("--text-only", action="store_true", help="Skip key-page PNG export.")
+    parser.add_argument("--reset-status", action="store_true", help="Reset review_status.tsv instead of preserving progress.")
     return parser.parse_args()
 
 
@@ -284,24 +325,39 @@ def main() -> int:
     args = parse_args()
     proposal_dir = Path(args.proposal_dir).expanduser().resolve()
     if not proposal_dir.exists() or not proposal_dir.is_dir():
-        print(f"Proposal directory not found: {proposal_dir}", file=sys.stderr)
+        safe_print(f"Proposal directory not found: {proposal_dir}", stream=sys.stderr)
         return 2
 
     work_root = Path(args.work_root).expanduser().resolve() if args.work_root else proposal_dir.parent.resolve()
     batch_dir = Path(args.batch_dir).expanduser().resolve() if args.batch_dir else work_root / "_batch"
+    if is_blocked_workdir(work_root) or is_blocked_workdir(batch_dir):
+        safe_print(f"Refusing to write to blocked/system-like directory: {work_root} / {batch_dir}", stream=sys.stderr)
+        return 3
+
     task_dir = batch_dir / "review_tasks"
-    extract_script = Path(__file__).with_name("extract_nsfc_text.py").resolve()
-    qc_script = Path(__file__).with_name("review_completion_qc.py").resolve()
-    passwords = load_passwords(Path(args.password_file).expanduser().resolve() if args.password_file else None)
+    extract_script = SCRIPT_DIR / "extract_nsfc_text.py"
+    score_script = SCRIPT_DIR / "score_and_validate.py"
+    render_script = SCRIPT_DIR / "render_nsfc_outputs.py"
+    qc_script = SCRIPT_DIR / "review_completion_qc.py"
+
+    try:
+        passwords = load_passwords(Path(args.password_file).expanduser().resolve() if args.password_file else None)
+    except Exception as exc:
+        safe_print(f"Failed to load password file: {exc}", stream=sys.stderr)
+        return 2
 
     proposals = discover_inputs(proposal_dir)
     if args.limit is not None:
         proposals = proposals[: args.limit]
 
+    workdir_map = allocate_workdirs(proposals, work_root)
+    existing_status = {} if args.reset_status else load_existing_status(batch_dir / "review_status.tsv")
+
     manifest_rows: list[dict[str, str]] = []
+    manifest_json_items: list[dict[str, Any]] = []
     queue_rows: list[dict[str, str]] = []
     report_lines = [
-        "NSFC BATCH EXTRACTION QC REPORT",
+        f"NSFC BATCH EXTRACTION QC REPORT (v{WORKFLOW_VERSION})",
         f"generated_at: {datetime.now().isoformat(timespec='seconds')}",
         f"proposal_dir: {proposal_dir}",
         f"work_root: {work_root}",
@@ -311,9 +367,14 @@ def main() -> int:
     ]
 
     for idx, proposal in enumerate(proposals, start=1):
-        password = passwords.get(proposal.name) or passwords.get(str(proposal)) or args.password
-        workdir = work_root / f"nsfc-review-{safe_stem(proposal.name)}"
-        returncode, output = run_extract(extract_script, proposal, workdir, password)
+        password = (
+            passwords.get(str(proposal))
+            or passwords.get(proposal.name)
+            or passwords.get(proposal.stem)
+            or args.password
+        )
+        workdir = workdir_map[proposal]
+        returncode, output = run_extract(extract_script, proposal, workdir, password, text_only=args.text_only)
         status, issues, details = qc_workdir(workdir)
         if returncode != 0:
             status = "NEEDS_ATTENTION"
@@ -326,21 +387,40 @@ def main() -> int:
                 "proposal": str(proposal),
                 "workdir": str(workdir),
                 "status": status,
+                "outline_era": str(details.get("outline_era", "unknown")),
+                "estimated_body_pages": "" if details.get("estimated_body_pages") is None else str(details["estimated_body_pages"]),
+                "figures_exported_count": str(details.get("figures_exported_count", 0)),
                 "issues": issue_text,
-                "non_whitespace_chars": details.get("non_whitespace_chars", ""),
-                "missing_sections": details.get("missing_sections", ""),
+                "non_whitespace_chars": str(details.get("non_whitespace_chars", "")),
+                "missing_sections": str(details.get("missing_sections", "")),
+            }
+        )
+        manifest_json_items.append(
+            {
+                "index": idx,
+                "proposal": str(proposal),
+                "proposal_name": proposal.name,
+                "workdir": str(workdir),
+                "status": status,
+                "issues": issues,
+                "outline_era": details.get("outline_era", "unknown"),
+                "estimated_body_pages": details.get("estimated_body_pages"),
+                "body_pages_over_30": details.get("body_pages_over_30"),
+                "figures_exported_count": details.get("figures_exported_count", 0),
+                "non_whitespace_chars": details.get("non_whitespace_chars", 0),
+                "backend": details.get("backend", ""),
             }
         )
         if status == "READY_FOR_REVIEW":
-            task_file = task_dir / f"{idx:03d}_{safe_stem(proposal.name)}.md"
-            write_review_task_card(task_file, f"{idx:03d}", proposal, workdir, qc_script)
+            task_file = task_dir / f"{idx:03d}_{workdir.name.removeprefix('nsfc-review-')}.md"
+            write_review_task_card(task_file, f"{idx:03d}", proposal, workdir, score_script, render_script, qc_script)
             queue_rows.append(
                 {
                     "index": str(idx),
                     "proposal": str(proposal),
                     "workdir": str(workdir),
                     "task_file": str(task_file),
-                    "next_step": "open_new_session_and_run_task_card",
+                    "next_step": "run_workflow_or_isolated_subagent",
                     "status": "QUEUED",
                 }
             )
@@ -350,34 +430,71 @@ def main() -> int:
                 f"[{idx}] {proposal.name}",
                 f"workdir: {workdir}",
                 f"status: {status}",
+                f"outline_era: {details.get('outline_era', 'unknown')}",
+                f"estimated_body_pages: {details.get('estimated_body_pages')}",
+                f"figures_exported_count: {details.get('figures_exported_count', 0)}",
                 f"issues: {issue_text}",
-                f"non_whitespace_chars: {details.get('non_whitespace_chars', '')}",
-                f"missing_sections: {details.get('missing_sections', '')}",
                 "",
             ]
         )
         if returncode != 0:
             report_lines.extend(["extract_output:", output[-2000:], ""])
 
+    batch_dir.mkdir(parents=True, exist_ok=True)
     write_tsv(
         batch_dir / "manifest.tsv",
         manifest_rows,
-        ["index", "proposal", "workdir", "status", "issues", "non_whitespace_chars", "missing_sections"],
+        [
+            "index",
+            "proposal",
+            "workdir",
+            "status",
+            "outline_era",
+            "estimated_body_pages",
+            "figures_exported_count",
+            "issues",
+            "non_whitespace_chars",
+            "missing_sections",
+        ],
+    )
+    (batch_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "workflow_version": WORKFLOW_VERSION,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+                "proposal_dir": str(proposal_dir),
+                "work_root": str(work_root),
+                "batch_dir": str(batch_dir),
+                "text_only": args.text_only,
+                "proposal_count": len(proposals),
+                "ready_count": len(queue_rows),
+                "items": manifest_json_items,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     write_tsv(batch_dir / "review_queue.tsv", queue_rows, ["index", "proposal", "workdir", "task_file", "next_step", "status"])
-    write_tsv(
-        batch_dir / "review_status.tsv",
-        [
+
+    status_rows = []
+    for row in queue_rows:
+        prev = existing_status.get(row["proposal"], {})
+        status_rows.append(
             {
                 "index": row["index"],
                 "proposal": row["proposal"],
                 "workdir": row["workdir"],
                 "task_file": row["task_file"],
-                "review_status": "NOT_STARTED",
-                "notes": "",
+                "review_status": prev.get("review_status", "NOT_STARTED"),
+                "notes": prev.get("notes", ""),
             }
-            for row in queue_rows
-        ],
+        )
+    write_tsv(
+        batch_dir / "review_status.tsv",
+        status_rows,
         ["index", "proposal", "workdir", "task_file", "review_status", "notes"],
     )
     write_tsv(
@@ -385,41 +502,22 @@ def main() -> int:
         queue_rows,
         ["index", "proposal", "workdir", "task_file", "next_step", "status"],
     )
+
     prompt_blocks = [
-        "NSFC REVIEW PROMPTS",
-        "Copy one block into a new agent window/session. Use one session per task.",
+        f"NSFC REVIEW PROMPTS (v{WORKFLOW_VERSION})",
+        "Recommended: run workflows/nsfc_review_workflow.py for automated parallel review.",
+        "Manual fallback: open one fresh session per task block below.",
         "",
     ]
-    for position, row in enumerate(queue_rows, start=1):
-        prompt_blocks.append(review_prompt_text(position, len(queue_rows), row["task_file"]))
+    for pos, row in enumerate(queue_rows, start=1):
+        prompt_blocks.append(review_prompt_text(pos, len(queue_rows), row["task_file"]))
         prompt_blocks.append("")
-    (batch_dir / "review_prompts.txt").write_text("\n".join(prompt_blocks).rstrip() + "\n", encoding="utf-8")
-    (batch_dir / "extraction_qc_report.txt").write_text("\n".join(report_lines).rstrip() + "\n", encoding="utf-8")
+    (batch_dir / "review_prompts.txt").write_text("\n".join(prompt_blocks).rstrip() + "\n", encoding="utf-8", newline="\n")
+    (batch_dir / "extraction_qc_report.txt").write_text("\n".join(report_lines).rstrip() + "\n", encoding="utf-8", newline="\n")
 
-    print("\n".join(report_lines))
-    print(f"manifest: {batch_dir / 'manifest.tsv'}")
-    print(f"review_queue: {batch_dir / 'review_queue.tsv'}")
-    print(f"review_status: {batch_dir / 'review_status.tsv'}")
-    print(f"review_task_index: {batch_dir / 'review_task_index.tsv'}")
-    print(f"review_prompts: {batch_dir / 'review_prompts.txt'}")
-    print(f"review_tasks: {task_dir}")
-    print(f"qc_report: {batch_dir / 'extraction_qc_report.txt'}")
-    print("")
-    print("=" * 72)
-    print("NEXT STEP: OPEN A NEW AGENT WINDOW/SESSION FOR EACH REVIEW TASK")
-    print("=" * 72)
-    print("Batch preparation is complete. Do not review multiple proposals in this session.")
-    print(f"Ready review tasks: {len(queue_rows)}")
-    if queue_rows:
-        print("")
-        print("Copy/paste prompts:")
-        print("")
-        for position, row in enumerate(queue_rows, start=1):
-            print(review_prompt_text(position, len(queue_rows), row["task_file"]))
-            print("")
-        print(f"一共需要执行 {len(queue_rows)} 次；每次新建一个窗口/session，只执行一个 task card。")
-    else:
-        print("No READY_FOR_REVIEW tasks were generated. Check extraction_qc_report.txt first.")
+    safe_print("\n".join(report_lines))
+    safe_print(f"manifest_json: {batch_dir / 'manifest.json'}")
+    safe_print(f"ready_review_tasks: {len(queue_rows)}")
     return 0
 
 

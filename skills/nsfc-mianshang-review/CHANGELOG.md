@@ -6,6 +6,21 @@
 - `MINOR`：新增能力或明显的流程扩展
 - `PATCH`：bug 修复、文案修正、边界补充、小型路由修正
 
+## 1.0.0 - 2026-12-19
+
+- **P0 合规与 Bug 修复**：
+  - 明确区分 `applicant_pre_review` 与 `formal_peer_review_offline`（补齐 NSFC 函评专家侧 AI 使用与保密红线）。
+  - 修复 `extract_nsfc_text.py` 空用户密码权限保护 PDF 误阻断、`DependencyError` 误报密码错、错误页计入有效字符数、`PDF_OPEN_ERROR` 写出空文件、GBK/GB18030 TXT 乱码、章节正则误命中及 `BLOCKED_WRITE_PARTS` 误拦。
+  - 修复 `review_completion_qc.py` 大小写/英文强绑定导致合规中文终稿必败、`/5` 检测反转、单 `--workdir` 覆写共享 `_batch` 及恒定返回退出码 `0` 等缺陷。
+  - 修复 `batch_extract_and_qc.py` Windows 编码风险、前 80 字符碰撞覆写旧 cache、重跑清空 `review_status.tsv` 进度及漏拦 `LOW_TEXT_POSSIBLE_OCR_NEEDED`。
+  - 统一 `skill_call_result` / `workflow_version` / 占位符规范并消除三处模板与双份 rubric 漂移。
+- **P1 架构与生态升级**：
+  - `SKILL.md` 按渐进式披露瘦身（699 行 / 34.7KB → ~100 行 / <6.5KB），移除绑死 Claude Code 的 `allowed-tools`，新增 `agents/openai.yaml`。
+  - 新增 `schemas/review_record.schema.json`、`scripts/score_and_validate.py`、`scripts/render_nsfc_outputs.py`（净版可粘贴 `06`）与 `scripts/verify_citations_lite.py`（纯 stdlib Crossref/Europe PMC/OpenAlex 撤稿勘误核验）。
+  - 升级 `extract_nsfc_text.py` 为多后端级联（`fitz` → `pdfplumber` → `pypdf` → `PyPDF2`），支持关键图页 PNG 导出、2026+/旧版双提纲索引、30 页正文上限估算及 3.3/3.4/（四）定位。
+  - 淘汰高危错配的 `literature-review` v1.8 与缺失外部 skill 强依赖，内置 `S1-V / 2A / 2B / 2C / S3` 隔离盲审协议与中文保真润色规则。
+  - 新增 `workflows/nsfc_review_workflow.py`（Antigravity `run_workflow` 单本并行 + 批量 Pilot/Semaphore/故障隔离编排）及 `tests/test_nsfc_mianshang.py` 回归测试。
+
 ## 0.5.7 - 2026-05-07
 
 - README 安装部分前置提醒：正式评审建议同时安装 `scientific-critical-thinking`、`literature-review`、`reviewer-2-simulator`、`peer-review` 和 `scientific-writing`。

@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Durden-the-coder/Durden_skills/schemas/nsfc-review-record-1.0.0.json",
+  "title": "NSFC General Program Review Record",
+  "description": "Canonical single source of truth for nsfc-mianshang-review v1.0.0 and nsfc-review-ranking v1.0.0.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "workflow_version",
+    "proposal_id",
+    "proposal_title",
+    "source_file",
+    "outline_era",
+    "compliance_mode",
+    "research_attribute",
+    "ethics_gate",
+    "rubric_used",
+    "dimension_scores",
+    "cap_triggers",
+    "kill_mode",
+    "visual_audit",
+    "literature_audit",
+    "evidence_ledger",
+    "review_sections",
+    "submitted_form_sections",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "workflow_version": { "type": "string", "const": "1.0.0" },
+    "proposal_id": { "type": "string", "minLength": 1 },
+    "proposal_title": { "type": "string", "minLength": 1 },
+    "source_file": { "type": "string", "minLength": 1 },
+    "outline_era": {
+      "type": "string",
+      "enum": ["2026+", "legacy_pre2026", "unknown"]
+    },
+    "estimated_body_pages": { "type": ["integer", "null"], "minimum": 1 },
+    "body_pages_over_30": { "type": ["boolean", "null"] },
+    "compliance_mode": {
+      "type": "string",
+      "enum": ["applicant_pre_review", "formal_peer_review_offline"]
+    },
+    "research_attribute": {
+      "type": "object",
+      "required": ["applicant_selected", "workflow_inferred", "mismatch_level", "evidence_chain"],
+      "properties": {
+        "applicant_selected": { "type": "string", "enum": ["free_exploration", "goal_oriented", "unclear"] },
+        "workflow_inferred": { "type": "string", "enum": ["free_exploration", "goal_oriented", "unclear"] },
+        "mismatch_level": { "type": "string", "enum": ["None", "Mild", "Moderate", "Severe"] },
+        "evidence_chain": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ethics_gate": {
+      "type": "object",
+      "required": ["status", "human_checks_needed", "aigc_disclosure_note"],
+      "properties": {
+        "status": { "type": "string", "enum": ["PASS", "CONCERN", "BLOCKER"] },
+        "human_checks_needed": { "type": "array", "items": { "type": "string" } },
+        "aigc_disclosure_note": { "type": "string" }
+      }
+    },
+    "rubric_used": {
+      "type": "string",
+      "enum": ["free_exploration", "goal_oriented"]
+    },
+    "dimension_scores": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "required": ["dimension", "weight", "raw_score", "evidence_basis"],
+        "properties": {
+          "dimension": { "type": "string", "minLength": 1 },
+          "weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+          "raw_score": { "type": "number", "minimum": 0, "maximum": 5 },
+          "weighted_points": { "type": "number", "minimum": 0, "maximum": 100 },
+          "evidence_basis": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "cap_triggers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "cap_unclear_question",
+          "cap_novelty_covered_moderate",
+          "cap_novelty_covered_severe",
+          "cap_route_mismatch",
+          "cap_weak_basis_moderate",
+          "cap_weak_basis_severe",
+          "cap_goal_chain_broken_moderate",
+          "cap_goal_chain_broken_severe",
+          "cap_applied_not_basic",
+          "cap_ethics_blocker",
+          "cap_two_structural_flaws",
+          "cap_one_critical_defect",
+          "cap_attr_mismatch_moderate",
+          "cap_attr_mismatch_severe"
+        ]
+      }
+    },
+    "kill_mode": {
+      "type": "object",
+      "required": [
+        "decision_level_defects",
+        "structural_flaws",
+        "fixable_weaknesses",
+        "strict_internal_recommendation"
+      ],
+      "properties": {
+        "decision_level_defects": { "type": "array", "items": { "type": "string" } },
+        "structural_flaws": { "type": "array", "items": { "type": "string" } },
+        "fixable_weaknesses": { "type": "array", "items": { "type": "string" } },
+        "strict_internal_recommendation": { "type": "string", "minLength": 1 }
+      }
+    },
+    "deterministic_results": {
+      "type": "object",
+      "properties": {
+        "scoring_halted": { "type": "boolean" },
+        "total_weighted_score": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "grade_before_cap": { "type": "string", "enum": ["A", "B", "C", "BLOCKED_ETHICS"] },
+        "cap_rules_applied": { "type": "array", "items": { "type": "string" } },
+        "final_funding_grade": { "type": "string", "enum": ["A", "B", "C", "BLOCKED_ETHICS"] },
+        "comprehensive_evaluation": { "type": "string", "enum": ["A", "B", "C", "D", "BLOCKED_ETHICS"] },
+        "funding_opinion_label": {
+          "type": "string",
+          "enum": ["A 优先资助", "B 可资助", "C 不予资助", "BLOCKED_ETHICS"]
+        },
+        "comprehensive_evaluation_label": {
+          "type": "string",
+          "enum": ["A 优", "B 良", "C 中", "D 差", "BLOCKED_ETHICS"]
+        },
+        "comprehensive_override_reason": { "type": ["string", "null"] }
+      }
+    },
+    "visual_audit": {
+      "type": "object",
+      "required": ["mode", "pages_audited", "key_findings", "manual_visual_checks_remaining"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["multimodal_key_pages", "text_only"] },
+        "pages_audited": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "key_findings": { "type": "array", "items": { "type": "string" } },
+        "manual_visual_checks_remaining": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "literature_audit": {
+      "type": "object",
+      "required": [
+        "search_channels",
+        "source_cards_path",
+        "verified_citation_count",
+        "retracted_or_erratum_flagged",
+        "novelty_verdict"
+      ],
+      "properties": {
+        "search_channels": { "type": "array", "items": { "type": "string" } },
+        "source_cards_path": { "type": "string" },
+        "verified_citation_count": { "type": "integer", "minimum": 0 },
+        "retracted_or_erratum_flagged": { "type": "integer", "minimum": 0 },
+        "novelty_verdict": { "type": "string", "minLength": 1 }
+      }
+    },
+    "evidence_ledger": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim_id", "location", "source_type", "verification_status", "note"],
+        "properties": {
+          "claim_id": { "type": "string", "minLength": 1 },
+          "location": { "type": "string", "minLength": 1 },
+          "source_type": { "type": "string", "enum": ["text", "figure", "table", "literature"] },
+          "verification_status": { "type": "string", "enum": ["verified", "unverified", "contradicted"] },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "review_sections": {
+      "type": "object",
+      "required": [
+        "overall_assessment",
+        "main_strengths",
+        "innovation_assessment",
+        "major_concerns",
+        "minor_concerns",
+        "feasibility_and_risk",
+        "funding_recommendation_rationale",
+        "manual_review_reminder"
+      ],
+      "properties": {
+        "overall_assessment": { "type": "string", "minLength": 1 },
+        "main_strengths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "innovation_assessment": { "type": "string", "minLength": 1 },
+        "major_concerns": { "type": "array", "items": { "type": "string" } },
+        "minor_concerns": { "type": "array", "items": { "type": "string" } },
+        "feasibility_and_risk": { "type": "string", "minLength": 1 },
+        "funding_recommendation_rationale": { "type": "string", "minLength": 1 },
+        "manual_review_reminder": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
+    "submitted_form_sections": {
+      "type": "object",
+      "required": [
+        "comprehensive_evaluation_basis",
+        "funding_opinion_basis",
+        "scientific_evaluation_description",
+        "specific_comment_1",
+        "specific_comment_2",
+        "specific_comment_3"
+      ],
+      "properties": {
+        "comprehensive_evaluation_basis": { "type": "string", "minLength": 1 },
+        "funding_opinion_basis": { "type": "string", "minLength": 1 },
+        "scientific_evaluation_description": { "type": "string", "minLength": 1 },
+        "specific_comment_1": { "type": "string", "minLength": 1 },
+        "specific_comment_2": { "type": "string", "minLength": 1 },
+        "specific_comment_3": { "type": "string", "minLength": 1 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["runtime_harness", "execution_topology", "stages", "generated_at"],
+      "properties": {
+        "runtime_harness": { "type": "string", "minLength": 1 },
+        "execution_topology": {
+          "type": "string",
+          "enum": ["parallel_subagents", "run_workflow", "sequential_isolated"]
+        },
+        "stages": {
+          "type": "object",
+          "required": [
+            "prep",
+            "fact_visual",
+            "critique",
+            "literature",
+            "red_team",
+            "synthesis",
+            "validation",
+            "render"
+          ]
+        },
+        "generated_at": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

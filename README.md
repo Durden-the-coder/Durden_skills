@@ -44,40 +44,44 @@ Peer-review skills and review workflows for NSFC grant applications.
 
 ### Skills
 
-#### `skills/nsfc-mianshang-review`
+#### `skills/nsfc-mianshang-review` (`v1.0.0`)
 
-国家自然科学基金面上项目评审 skill 和工作流，通过一个入口 skill 调度多个专业 skill 协作完成结构化评审。目前已开发面上项目评审 workflow，适合用于项目申请人提交申请书之前的自查，也适合内部预审时快速搭建审阅底稿。
+国家自然科学基金面上项目评审工作流（兼容 2026+“瘦身提质”改革框架；2027 申请季以最新指南为准）。支持合规模式分层（内部预审 vs 正式函评离线边界）、混合图文抽取、3 路隔离盲审、双轨文献查新（含撤稿/勘误核验）、`review_record.json` 单源确定性算分与渲染、以及 `run_workflow` 批量并行编排。
 
 主要能力：
 
-- PDF-to-TXT extraction
-- cache-first staged review
-- kill-mode internal triage
-- polished Chinese final review output
-- manual-review boundaries for figures and non-text evidence
+- 多后端 PDF/TXT 提取（`fitz` → `pdfplumber` → `pypdf` → `PyPDF2`）与关键图页导出
+- 隔离并行盲审（科学批判 / 双轨文献查新 / 多视角红队）与中文保真润色
+- `review_record.json` + 确定性加权算分 / 14 项 `cap_triggers` / `ETHICS BLOCKER` 门禁
+- 确定性渲染内部终稿 `05` 与净版可粘贴 `06`（零 `KILL-MODE` 泄露）
+- `workflows/nsfc_review_workflow.py` 批量 Pilot 优先与并发容错编排
 
 Main files:
 
 - `skills/nsfc-mianshang-review/SKILL.md`
 - `skills/nsfc-mianshang-review/README.md`
+- `skills/nsfc-mianshang-review/schemas/review_record.schema.json`
 - `skills/nsfc-mianshang-review/scripts/extract_nsfc_text.py`
+- `skills/nsfc-mianshang-review/scripts/score_and_validate.py`
+- `skills/nsfc-mianshang-review/scripts/render_nsfc_outputs.py`
+- `skills/nsfc-mianshang-review/workflows/nsfc_review_workflow.py`
 
-#### `skills/nsfc-review-ranking`
+#### `skills/nsfc-review-ranking` (`v1.0.0`)
 
-`nsfc-review-ranking` 用于对多个 `nsfc-mianshang-review` 已生成的评审结果进行横向排序、量化分档和对比总结。它不重新阅读原始 PDF，优先读取 `review/05_final_review.txt`、`review/06_submitted_review_comment.txt` 和 01-04 阶段文件，并根据 provenance header 区分 explicit skill call、fallback、protocol violation 和未完成 skeleton。
+`nsfc-review-ranking` 用于对多份 `nsfc-mianshang-review`（`v1.0.0` JSON 或历史 `v0.5.7` TXT）评审结果进行双轨（“同类相比”）横向排序、置信度审计（`Q1–Q4`）和批次分布诊断。
 
 主要能力：
 
-- 批量收集 `nsfc-review-*` 目录中的评审 TXT 产物
-- 输入质量与 provenance 审计
-- 提取单项目 source score 并给出横向校准分
-- 输出中文排序报告和会话摘要
+- JSON 优先直读 `review/review_record.json`（兼容加固后的历史 TXT 回退解析，修复 UTF-8 BOM、缓存误杀与否定句反转 Bug）
+- 自由探索类与目标导向类分轨排名，完整保留上游 Cap Rules 与 `ETHICS BLOCKER`
+- 输出紧凑 `ranking_digest.json`、批次通胀警告（`A > 15%` / `A+B > 35%`）与严苛度漂移诊断
 
 Main files:
 
 - `skills/nsfc-review-ranking/SKILL.md`
+- `skills/nsfc-review-ranking/README.md`
 - `skills/nsfc-review-ranking/scripts/collect_review_results.py`
-- `skills/nsfc-review-ranking/references/scoring-rubric.txt`
+- `skills/nsfc-review-ranking/references/ranking-rubric.md`
 
 ### 质量与边界
 

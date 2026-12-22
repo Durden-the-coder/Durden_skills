@@ -1,0 +1,4 @@
+interface:
+  display_name: "NSFC General Program Review v1.0.0"
+  short_description: "国自然面上项目双轨评审、图文核验、结构化算分与并行编排"
+  default_prompt: "Use $nsfc-mianshang-review to extract this NSFC proposal, run isolated blind reviews with deterministic JSON scoring, and render clean Chinese 05/06 outputs."
